@@ -6,11 +6,13 @@ A double exposure camera for a jailbroken iPhone 4 on iOS 4.2.
 
 Take one shot, line up the second through a ghost of the first, then pick how they blend: Screen, Lighten, Add, Mix, Multiply, Darken, Overlay, Soft light, Hard light, Difference or Exclusion. Saved photos go to the camera roll and to the app's gallery, which keeps both shots so any photo can be blended again.
 
-- Tap the picture to focus. Slide a finger across it to fade the ghost. The button at its top right switches to the front camera.
+- Tap the picture to focus. Slide a finger across it to fade the ghost. The button at its top left switches to the front camera; the X at its top right drops the first shot.
+- After the first shot it shrinks into the middle of the shutter, so the shutter shows what the next shot goes on top of.
+- The bolt to the right of the shutter turns the flash on or off. The app remembers which.
 - Hold the phone sideways for a wide photo. The ghost turns to match.
 - Slide the row of blends and let go: it settles with one in the middle and uses that. Swiping the photo moves one along. Swap, shown only for Overlay, Soft light and Hard light, puts the other shot on top.
 
-The app is gray apart from two things in Rose (dusty pink, peach, coral and mauve, smoothed together): the badge and the gallery's title. See [Palette.h](src/Palette.h). The few words that matter are set in Blur, everything small in Geist.
+The app is gray apart from two things in Rose (pink, peach, coral and mauve, smoothed together): the badge and the gallery's title. See [Palette.h](src/Palette.h). The few words that matter are set in Blur, everything small in Geist.
 
 ## Build
 

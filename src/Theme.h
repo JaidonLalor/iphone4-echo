@@ -18,7 +18,7 @@ UIButton *AddPill(UIView *view, CGRect frame, NSString *title, BOOL light, id ta
 void StylePill(UIButton *pill, BOOL light);
 
 // A bare icon with no background, for close and back: drawn large, and easy to hit (44 pt square).
-typedef enum { GlyphClose, GlyphBack } Glyph;
+typedef enum { GlyphClose, GlyphBack, GlyphCheck } Glyph;
 UIImage *GlyphImage(Glyph glyph, UIColor *color);
 UIButton *AddGhost(UIView *view, CGPoint center, UIImage *icon, id target, SEL action);
 

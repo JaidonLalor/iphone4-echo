@@ -4,9 +4,9 @@
 set -e
 cd "$(dirname "$0")"
 chrome=$(command -v google-chrome-stable || command -v chromium || command -v google-chrome)
-# The Rose grid, 3 across and 4 down: dusty pink, mauve, peach, stone, coral.
+# The Rose grid, 3 across and 4 down: pink, mauve, peach, raspberry, coral.
 printf 'P6 3 4 255\n' > rose.ppm
-for c in 216,132,142 178,132,162 234,164,134  150,142,142 222,124,92 216,132,142  234,164,134 150,142,142 178,132,162  222,124,92 216,132,142 150,142,142; do
+for c in 240,108,124 196,112,168 252,150,112  214,92,124 246,104,64 240,108,124  252,150,112 214,92,124 196,112,168  246,104,64 240,108,124 214,92,124; do
     printf "\\$(printf %03o ${c%%,*})\\$(printf %03o $(echo $c | cut -d, -f2))\\$(printf %03o ${c##*,})" >> rose.ppm
 done
 magick rose.ppm rose.png

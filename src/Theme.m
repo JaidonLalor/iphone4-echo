@@ -52,6 +52,10 @@ UIImage *GlyphImage(Glyph glyph, UIColor *color) {
         CGContextAddLineToPoint(c, side - 4, side - 4);
         CGContextMoveToPoint(c, side - 4, 4);
         CGContextAddLineToPoint(c, 4, side - 4);
+    } else if (glyph == GlyphCheck) {
+        CGContextMoveToPoint(c, 5, 10.5);
+        CGContextAddLineToPoint(c, 8.5, 14);
+        CGContextAddLineToPoint(c, 15, 6.5);
     } else {
         CGContextMoveToPoint(c, 13, 3);
         CGContextAddLineToPoint(c, 6, side / 2);

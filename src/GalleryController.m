@@ -5,6 +5,7 @@
 #import "Theme.h"
 
 static const CGFloat kColumn = 141, kGap = 6, kSide = 16;
+static const CGFloat kTitleMiddle = 36, kTitleNudge = 1; // nudge: Blur's letters sit a little off the middle of their line
 
 @implementation GalleryController {
     UIScrollView *_scroll;
@@ -23,14 +24,15 @@ static const CGFloat kColumn = 141, kGap = 6, kSide = 16;
 // Photos two columns wide, each its own shape, each going under whichever column is shorter.
 - (void)build {
     [[_scroll subviews] makeObjectsPerformSelector:@selector(removeFromSuperview)];
-    AddGhost(_scroll, CGPointMake(320 - kSide - 8, 29), GlyphImage(GlyphClose, Text()), self, @selector(close));
-    UILabel *title = AddLabel(_scroll, CGRectMake(kSide, 14, 200, 30), Display(24), Text());
+    // The title and the X share a middle line.
+    AddGhost(_scroll, CGPointMake(320 - kSide - 8, kTitleMiddle), GlyphImage(GlyphClose, Text()), self, @selector(close));
+    UILabel *title = AddLabel(_scroll, CGRectZero, Display(34), Text());
     title.text = @"Exposures";
-    title.frame = CGRectMake(kSide, 14, [title.text sizeWithFont:title.font].width + 4, 30); // so the colors land on the word
-    title.textColor = Rose(title.bounds.size); // the one colored word in the app
+    CGSize size = [title.text sizeWithFont:title.font];
+    size.width += 4; // so the colors land on the word
+    title.frame = CGRectMake(kSide, round(kTitleMiddle - size.height / 2 + kTitleNudge), size.width, size.height);
+    title.textColor = Rose(size); // the one colored word in the app
     int count = [_exposures count];
-    AddLabel(_scroll, CGRectMake(kSide, 43, 200, 16), Sans(12), Dim()).text =
-        count == 1 ? @"1 photo" : [NSString stringWithFormat:@"%d photos", count];
 
     CGFloat y = 80, bottom[2] = { 0, 0 };
     if (!count) AddLabel(_scroll, CGRectMake(kSide, y, 288, 18), Sans(13), Dim()).text = @"Nothing yet. Take two shots.";

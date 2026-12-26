@@ -13,4 +13,6 @@
 // it the way the preview did, which stays upright to the phone.
 - (void)shoot:(void (^)(NSData *jpeg, UIImageOrientation turn))done;
 @property (nonatomic, readonly) BOOL ready, front;
+@property (nonatomic, readonly) BOOL hasFlash; // the camera in use has one (the front one doesn't)
+@property (nonatomic) BOOL flash;              // fire it for stills, whenever the camera has one
 @end

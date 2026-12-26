@@ -12,25 +12,32 @@ static const CGFloat kPill = 34;
 
 @implementation ResultController {
     NSData *_firstShot, *_secondShot;
-    UIImage *_first, *_second; // screen sized, so blending is quick
+    UIImage *_first, *_second; // screen sized, so blending is quick; nil until they're read
+    UIImage *_preview;
     int _blend, _centered;
     UIImageView *_photo;
+    UIView *_strip;
     UIScrollView *_modes;
-    UIButton *_pills[BlendCount], *_save, *_swap;
+    UIButton *_pills[BlendCount], *_save, *_swap, *_close;
+    UIActivityIndicatorView *_spinner;
     // How fast a finger is moving the blends, in points a second, to guess where it means to stop.
     CGFloat _lastX, _speed;
     CFTimeInterval _lastTime;
-    BOOL _saving;
+    BOOL _started, _ready, _saving;
 }
 
-- (id)initWithFirst:(NSData *)first second:(NSData *)second blend:(int)blend {
+- (id)initWithFirst:(NSData *)first second:(NSData *)second blend:(int)blend preview:(UIImage *)preview {
     if (!(self = [super init])) return nil;
     _firstShot = [first retain];
     _secondShot = [second retain];
-    _first = [Fitted([UIImage imageWithData:first], kPhoto.size.height, 0) retain];
-    _second = [Fitted([UIImage imageWithData:second], kPhoto.size.height, 0) retain];
+    _preview = [preview retain];
     _blend = blend;
     return self;
+}
+
+static CGRect PhotoFrame(CGSize shape) {
+    CGSize size = FitSize(shape, kPhoto.size);
+    return CGRectMake(160 - size.width / 2, CGRectGetMidY(kPhoto) - size.height / 2, size.width, size.height);
 }
 
 - (void)loadView {
@@ -38,15 +45,32 @@ static const CGFloat kPill = 34;
     view.backgroundColor = Black();
     self.view = view;
 
-    AddGhost(view, CGPointMake(26, 25), GlyphImage(GlyphClose, Text()), self, @selector(discard));
+    _close = AddGhost(view, CGPointMake(26, 25), GlyphImage(GlyphClose, Text()), self, @selector(discard));
     _swap = AddPill(view, CGRectMake(178, 9, 54, 32), @"Swap", NO, self, @selector(swap));
     _save = AddPill(view, CGRectMake(238, 9, 66, 32), @"Save", YES, self, @selector(save));
+    _save.titleEdgeInsets = UIEdgeInsetsMake(0, 4, 0, 0); // room beside the check once it's saved
+    _spinner = [[[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray] autorelease];
+    _spinner.center = CGPointMake(33, 16);
+    _spinner.hidesWhenStopped = YES;
+    [_save addSubview:_spinner];
+    _swap.alpha = _save.alpha = 0; // until there is something to save
 
-    _photo = [[[UIImageView alloc] initWithFrame:kPhoto] autorelease];
+    // Until the shots are blended: the preview, faint and breathing, in the shape the photo will be.
+    _photo = [[[UIImageView alloc] initWithFrame:_preview ? PhotoFrame(_preview.size) : kPhoto] autorelease];
     _photo.backgroundColor = Raised();
-    _photo.userInteractionEnabled = YES;
+    _photo.contentMode = UIViewContentModeScaleAspectFill;
+    _photo.image = _preview;
+    _photo.alpha = 0.5;
     Round(_photo, 16);
     [view addSubview:_photo];
+    CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    pulse.fromValue = [NSNumber numberWithFloat:0.5];
+    pulse.toValue = [NSNumber numberWithFloat:0.25];
+    pulse.duration = 0.6;
+    pulse.autoreverses = YES;
+    pulse.repeatCount = HUGE_VALF;
+    pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [_photo.layer addAnimation:pulse forKey:@"breathe"];
     for (int i = 0; i < 2; i++) {
         UISwipeGestureRecognizer *swipe = [[[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipe:)] autorelease];
         swipe.direction = i ? UISwipeGestureRecognizerDirectionRight : UISwipeGestureRecognizerDirectionLeft;
@@ -54,7 +78,9 @@ static const CGFloat kPill = 34;
     }
 
     // The blends in a row that settles with one in the middle, fading out at both ends.
-    UIView *strip = [[[UIView alloc] initWithFrame:CGRectMake(0, 440, 320, kPill)] autorelease];
+    UIView *strip = _strip = [[[UIView alloc] initWithFrame:CGRectMake(0, 440, 320, kPill)] autorelease];
+    strip.alpha = 0;
+    strip.userInteractionEnabled = NO;
     CAGradientLayer *fade = [CAGradientLayer layer];
     fade.frame = strip.bounds;
     fade.startPoint = CGPointMake(0, 0.5);
@@ -82,7 +108,44 @@ static const CGFloat kPill = 34;
     _modes.contentSize = CGSizeMake(CGRectGetMidX(_pills[BlendCount - 1].frame) + 160, kPill);
     _modes.contentOffset = CGPointMake([self offsetFor:_blend], 0);
     [self center:_blend];
-    [self show:_blend];
+}
+
+// The shots are read and blended once the screen has slid in, so the slide stays smooth.
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (_started) return;
+    _started = YES;
+    NSData *first = _firstShot, *second = _secondShot;
+    int blend = _blend;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+        UIImage *a = Fitted([UIImage imageWithData:first], kPhoto.size.height, 0);
+        UIImage *b = Fitted([UIImage imageWithData:second], kPhoto.size.height, 0);
+        UIImage *photo = Blend(a, b, blend, FitSize(a.size, kPhoto.size), 0);
+        dispatch_async(dispatch_get_main_queue(), ^{ [self developedFirst:a second:b photo:photo]; });
+        [pool drain];
+    });
+}
+
+// The photo comes through the preview, and the blends and buttons come up around it.
+- (void)developedFirst:(UIImage *)first second:(UIImage *)second photo:(UIImage *)photo {
+    _first = [first retain];
+    _second = [second retain];
+    _ready = YES;
+    [_photo.layer removeAnimationForKey:@"breathe"];
+    [UIView transitionWithView:_photo duration:0.4 options:UIViewAnimationOptionTransitionCrossDissolve
+                    animations:^{ _photo.image = photo; } completion:nil];
+    BOOL ordered = BlendIsOrdered(_blend);
+    _swap.hidden = !ordered;
+    [UIView animateWithDuration:0.4 animations:^{
+        _photo.alpha = 1;
+        _photo.frame = PhotoFrame(_first.size);
+        _strip.alpha = _save.alpha = 1;
+        _swap.alpha = ordered ? 1 : 0;
+    } completion:^(BOOL finished) {
+        _photo.userInteractionEnabled = _strip.userInteractionEnabled = YES;
+        if (_centered != _blend) [self show:_centered]; // the row was moved while it worked
+    }];
 }
 
 #pragma mark - Blends
@@ -110,9 +173,9 @@ static const CGFloat kPill = 34;
 // Blends the photo again; slower, so it waits for the row to settle.
 - (void)show:(int)blend {
     _blend = blend;
-    CGSize size = FitSize(_first.size, kPhoto.size); // the first shot's shape, as saving makes it
-    _photo.frame = CGRectMake(160 - size.width / 2, CGRectGetMidY(kPhoto) - size.height / 2, size.width, size.height);
-    _photo.image = Blend(_first, _second, blend, size, 0);
+    if (!_ready) return;
+    _photo.frame = PhotoFrame(_first.size); // the first shot's shape, as saving makes it
+    _photo.image = Blend(_first, _second, blend, _photo.frame.size, 0);
     BOOL ordered = BlendIsOrdered(blend);
     if (ordered) _swap.hidden = NO;
     [UIView animateWithDuration:0.2 animations:^{ _swap.alpha = ordered ? 1 : 0; }
@@ -130,9 +193,10 @@ static const CGFloat kPill = 34;
                      completion:^(BOOL finished) { if (blend != _blend) [self show:blend]; }];
 }
 
-- (void)pick:(UIButton *)pill { [self settleOn:pill.tag]; }
+- (void)pick:(UIButton *)pill { if (_ready && !_saving) [self settleOn:pill.tag]; }
 
 - (void)swipe:(UISwipeGestureRecognizer *)swipe {
+    if (!_ready || _saving) return;
     int step = swipe.direction == UISwipeGestureRecognizerDirectionLeft ? 1 : -1;
     [self settleOn:MIN(BlendCount - 1, MAX(0, _centered + step))];
 }
@@ -172,6 +236,7 @@ static const CGFloat kPill = 34;
 #pragma mark - Buttons
 
 - (void)swap {
+    if (!_ready || _saving) return;
     UIImage *image = _first;
     _first = _second;
     _second = image;
@@ -185,18 +250,39 @@ static const CGFloat kPill = 34;
     if (!_saving) [self.navigationController popViewControllerAnimated:YES];
 }
 
+// While saving, everything else steps back and can't be touched.
+- (void)lock:(BOOL)locked {
+    _photo.userInteractionEnabled = _strip.userInteractionEnabled = _close.enabled = _swap.enabled = !locked;
+    [UIView animateWithDuration:0.25 animations:^{
+        _strip.alpha = _close.alpha = locked ? 0.3 : 1;
+        _swap.alpha = !locked && BlendIsOrdered(_blend) ? 1 : 0;
+    }];
+}
+
+// Save spins while the full size photo is made, then says Saved, and the camera takes it from there.
 - (void)save {
-    if (_saving) return;
+    if (_saving || !_ready) return;
     _saving = YES;
     if (_centered != _blend) [self show:_centered]; // saved before the row settled
-    [_save setTitle:@"···" forState:UIControlStateNormal];
+    [self lock:YES];
+    [_save setTitle:nil forState:UIControlStateNormal];
+    [_spinner startAnimating];
     [Exposure saveFirst:_firstShot second:_secondShot blend:_blend done:^(Exposure *saved) {
-        _saving = NO;
-        if (saved) {
-            [self.navigationController popViewControllerAnimated:YES];
-        } else {
+        [_spinner stopAnimating];
+        if (!saved) {
+            _saving = NO;
+            [self lock:NO];
             [_save setTitle:@"Retry" forState:UIControlStateNormal];
+            return;
         }
+        [UIView animateWithDuration:0.2 animations:^{
+            _save.frame = CGRectMake(304 - 86, 9, 86, 32);
+            [_save setImage:GlyphImage(GlyphCheck, Black()) forState:UIControlStateNormal];
+            [_save setTitle:@"Saved" forState:UIControlStateNormal];
+        }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self.navigationController popViewControllerAnimated:YES];
+        });
     }];
 }
 
@@ -205,6 +291,7 @@ static const CGFloat kPill = 34;
     [_secondShot release];
     [_first release];
     [_second release];
+    [_preview release];
     [super dealloc];
 }
 

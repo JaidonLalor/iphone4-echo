@@ -9,7 +9,7 @@
     UIDeviceOrientation _held; // the last way up the phone was held, ignoring flat
 }
 
-@synthesize ready = _ready, front = _front;
+@synthesize ready = _ready, front = _front, flash = _flash;
 
 - (id)init {
     if (!(self = [super init])) return nil;
@@ -28,6 +28,7 @@
     _preview = [[AVCaptureVideoPreviewLayer alloc] initWithSession:_session];
     _preview.videoGravity = AVLayerVideoGravityResizeAspectFill;
     _ready = input && [[self connection] isEnabled];
+    [self applyFlash];
     NSLog(@"Echo: camera %@ %@", _ready ? @"ready" : @"UNAVAILABLE", error ? [error localizedDescription] : @"");
     return self;
 }
@@ -65,6 +66,7 @@
     [_device release];
     _device = [device retain];
     _front = !_front;
+    [self applyFlash];
     NSLog(@"Echo: %@ camera, %@", _front ? @"front" : @"back", _session.sessionPreset);
     return YES;
 }
@@ -89,7 +91,28 @@ static NSData *Mirrored(NSData *jpeg, BOOL sideways) {
     return UIImageJPEGRepresentation(mirrored, 0.92);
 }
 
-- (void)start { if (![_session isRunning]) [_session startRunning]; }
+- (BOOL)hasFlash { return [_device hasFlash] && [_device isFlashModeSupported:AVCaptureFlashModeOn]; }
+
+- (void)setFlash:(BOOL)flash {
+    _flash = flash;
+    [self applyFlash];
+}
+
+// Only while the camera is running. A flash set before it starts still fires on the first shot, but
+// that shot is metered for it and taken without it, and comes out nearly black. Each start sets it
+// again from off, since setting the mode it already has does nothing.
+- (void)applyFlash {
+    if (![_session isRunning] || ![_device hasFlash] || ![_device lockForConfiguration:NULL]) return;
+    _device.flashMode = AVCaptureFlashModeOff;
+    if (_flash && [_device isFlashModeSupported:AVCaptureFlashModeOn]) _device.flashMode = AVCaptureFlashModeOn;
+    [_device unlockForConfiguration];
+}
+
+- (void)start {
+    if ([_session isRunning]) return;
+    [_session startRunning];
+    [self applyFlash];
+}
 - (void)stop { if ([_session isRunning]) [_session stopRunning]; }
 
 - (void)focusAt:(CGPoint)point {

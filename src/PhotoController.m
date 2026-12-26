@@ -70,7 +70,7 @@ static const CGRect kPhoto = { { 16, 50 }, { 288, 384 } }; // the most a photo c
     Exposure *exposure = [self exposure];
     NSData *first = [exposure firstShot], *second = [exposure secondShot];
     if (!first || !second) return;
-    ResultController *result = [[[ResultController alloc] initWithFirst:first second:second blend:exposure.blend] autorelease];
+    ResultController *result = [[[ResultController alloc] initWithFirst:first second:second blend:exposure.blend preview:_photo.image] autorelease];
     [self.navigationController pushViewController:result animated:YES];
 }
 

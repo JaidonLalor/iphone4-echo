@@ -2,30 +2,58 @@
 #import "Camera.h"
 #import "Exposure.h"
 #import "GalleryController.h"
-#import "Palette.h"
 #import "ResultController.h"
 #import "Theme.h"
 #import <QuartzCore/QuartzCore.h>
 
-static const CGRect kFrame = { { 10, 8 }, { 300, 400 } }; // 3:4, like the photos
-static const CGFloat kShutter = 64;
+// The camera screen: the picture in a rounded frame, flip at its top left and, once there is a first
+// shot, an X at its top right to start again. Below it the gallery, the shutter, and the flash.
+// After the first shot, the photo shrinks into the shutter's middle and stays there, and a ghost of it
+// sits over the picture to line the second one up. No words: the shutter says which shot is next.
 
-// The shutter: an ivory ring around a disc, ivory for the first shot and the first shot's light, in gray, for the second.
-static UIImage *ShutterImage(UIImage *palette) {
+static const CGRect kFrame = { { 10, 8 }, { 300, 400 } }; // 3:4, like the photos
+static const CGPoint kShutterAt = { 160, 444 };
+static const CGFloat kShutter = 64, kDisc = 50, kGhost = 0.5;
+
+// The shutter's ring; the disc inside it is a view of its own, so it can hold the first shot.
+static UIImage *RingImage(void) {
     UIGraphicsBeginImageContextWithOptions(CGSizeMake(kShutter, kShutter), NO, 0);
-    CGContextRef c = UIGraphicsGetCurrentContext();
     [Text() setStroke];
-    CGContextSetLineWidth(c, 3);
-    CGContextStrokeEllipseInRect(c, CGRectMake(1.5, 1.5, kShutter - 3, kShutter - 3));
-    CGRect disc = CGRectMake(7, 7, kShutter - 14, kShutter - 14);
-    if (palette) {
-        CGContextAddEllipseInRect(c, disc);
-        CGContextClip(c);
-        CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
-        [palette drawInRect:disc];
-    } else {
+    CGContextSetLineWidth(UIGraphicsGetCurrentContext(), 3);
+    CGContextStrokeEllipseInRect(UIGraphicsGetCurrentContext(), CGRectMake(1.5, 1.5, kShutter - 3, kShutter - 3));
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
+}
+
+// A lightning bolt: filled ivory when the flash is on, a gray outline struck through when it's off.
+static UIImage *FlashImage(BOOL on) {
+    const CGFloat side = 24;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(side, side), NO, 0);
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    CGContextSetLineJoin(c, kCGLineJoinRound);
+    CGContextSetLineCap(c, kCGLineCapRound);
+    const CGPoint bolt[] = { {13.5, 2}, {5, 13.5}, {11, 13.5}, {9.5, 22}, {18.5, 10}, {12.5, 10} };
+    CGContextAddLines(c, bolt, 6);
+    CGContextClosePath(c);
+    if (on) {
         [Text() setFill];
-        CGContextFillEllipseInRect(c, disc);
+        CGContextFillPath(c);
+    } else {
+        [Dim() setStroke];
+        CGContextSetLineWidth(c, 1.7);
+        CGContextStrokePath(c);
+        // The strike, with a gap of black either side so it reads over the outline.
+        CGContextMoveToPoint(c, 4, 4);
+        CGContextAddLineToPoint(c, side - 4, side - 4);
+        [Black() setStroke];
+        CGContextSetLineWidth(c, 5);
+        CGContextStrokePath(c);
+        CGContextMoveToPoint(c, 4, 4);
+        CGContextAddLineToPoint(c, side - 4, side - 4);
+        [Dim() setStroke];
+        CGContextSetLineWidth(c, 1.7);
+        CGContextStrokePath(c);
     }
     UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
@@ -66,23 +94,29 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
     return button;
 }
 
+@interface CameraController () <UIGestureRecognizerDelegate>
+@end
+
 @implementation CameraController {
     Camera *_camera;
-    UIView *_frame;
-    UIImageView *_ghost, *_galleryThumb;
-    UILabel *_step, *_stepNote, *_opacity;
-    UIButton *_shutter, *_redo, *_flip, *_gallery;
+    UIView *_frame, *_level, *_levelFill;
+    UIImageView *_ghost, *_disc, *_galleryThumb;
+    UIButton *_shutter, *_redo, *_flip, *_flash, *_gallery;
     NSData *_first;
-    UIImage *_firstPalette;
-    BOOL _shooting;
+    UIImage *_firstUpright; // the first shot, screen sized and the right way up, for the next screen to start from
+    CGFloat _ghostLevel;
+    NSString *_thumbShown;
+    BOOL _busy, _resetWhenHidden, _popThumb;
 }
 
 - (void)loadView {
     UIView *view = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 480)] autorelease];
     view.backgroundColor = Black();
     self.view = view;
+    _ghostLevel = kGhost;
 
     _camera = [[Camera alloc] init];
+    _camera.flash = [[NSUserDefaults standardUserDefaults] boolForKey:@"flash"];
     _frame = [[[UIView alloc] initWithFrame:kFrame] autorelease];
     _frame.backgroundColor = Raised();
     Round(_frame, 16);
@@ -94,29 +128,52 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
         none.text = @"No camera";
         none.textAlignment = NSTextAlignmentCenter;
     }
-    [_frame addGestureRecognizer:[[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(focus:)] autorelease]];
-    [_frame addGestureRecognizer:[[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(fade:)] autorelease]];
+    // Taps focus and slides fade the ghost, but not on the buttons over the picture.
+    UITapGestureRecognizer *tap = [[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(focus:)] autorelease];
+    UIPanGestureRecognizer *pan = [[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(fade:)] autorelease];
+    tap.delegate = pan.delegate = self;
+    [_frame addGestureRecognizer:tap];
+    [_frame addGestureRecognizer:pan];
 
     _ghost = [[[UIImageView alloc] initWithFrame:_frame.bounds] autorelease];
-    _ghost.alpha = 0.5;
+    _ghost.alpha = 0;
     [_frame addSubview:_ghost];
 
-    _redo = AddOverlayButton(_frame, CGPointMake(28, 28), GlyphImage(GlyphClose, Text()), self, @selector(redo));
-    _flip = AddOverlayButton(_frame, CGPointMake(300 - 28, 28), FlipImage(), self, @selector(flip));
+    _flip = AddOverlayButton(_frame, CGPointMake(28, 28), FlipImage(), self, @selector(flip));
+    _redo = AddOverlayButton(_frame, CGPointMake(300 - 28, 28), GlyphImage(GlyphClose, Text()), self, @selector(redo));
 
-    _opacity = AddLabel(_frame, CGRectMake(105, 15, 90, 24), Sans(12), Text());
-    _opacity.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
-    _opacity.textAlignment = NSTextAlignmentCenter;
-    Round(_opacity, 12);
-    _opacity.alpha = 0;
+    // How strong the ghost is, while a finger slides it: a short bar at the top, no numbers.
+    _level = [[[UIView alloc] initWithFrame:CGRectMake(150 - 36, 22, 72, 12)] autorelease];
+    _level.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4];
+    _level.userInteractionEnabled = NO;
+    _level.alpha = 0;
+    Round(_level, 6);
+    UIView *track = [[[UIView alloc] initWithFrame:CGRectMake(8, 4.5, 56, 3)] autorelease];
+    track.backgroundColor = [UIColor colorWithWhite:1 alpha:0.25];
+    Round(track, 1.5);
+    [_level addSubview:track];
+    _levelFill = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 28, 3)] autorelease];
+    _levelFill.backgroundColor = Text();
+    [track addSubview:_levelFill];
+    [_frame addSubview:_level];
 
     _shutter = [UIButton buttonWithType:UIButtonTypeCustom];
-    _shutter.frame = CGRectMake(160 - kShutter / 2, 444 - kShutter / 2, kShutter, kShutter);
+    _shutter.frame = CGRectMake(kShutterAt.x - kShutter / 2, kShutterAt.y - kShutter / 2, kShutter, kShutter);
+    [_shutter setImage:RingImage() forState:UIControlStateNormal];
+    _shutter.adjustsImageWhenHighlighted = _shutter.adjustsImageWhenDisabled = NO;
+    [_shutter addTarget:self action:@selector(press) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+    [_shutter addTarget:self action:@selector(unpress) forControlEvents:UIControlEventTouchDragExit | UIControlEventTouchCancel];
     [_shutter addTarget:self action:@selector(shoot) forControlEvents:UIControlEventTouchUpInside];
     [view addSubview:_shutter];
+    _disc = [[[UIImageView alloc] initWithFrame:CGRectMake((kShutter - kDisc) / 2, (kShutter - kDisc) / 2, kDisc, kDisc)] autorelease];
+    _disc.backgroundColor = Text();
+    _disc.contentMode = UIViewContentModeScaleAspectFill;
+    _disc.userInteractionEnabled = NO;
+    Round(_disc, kDisc / 2);
+    [_shutter addSubview:_disc];
 
     _gallery = [UIButton buttonWithType:UIButtonTypeCustom];
-    _gallery.frame = CGRectMake(24, 422, 44, 44);
+    _gallery.frame = CGRectMake(24, kShutterAt.y - 22, 44, 44);
     _gallery.backgroundColor = Raised();
     Round(_gallery, 10);
     _galleryThumb = [[[UIImageView alloc] initWithFrame:_gallery.bounds] autorelease];
@@ -125,32 +182,60 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
     [_gallery addTarget:self action:@selector(openGallery) forControlEvents:UIControlEventTouchUpInside];
     [view addSubview:_gallery];
 
-    // Which exposure is next, to the right of the shutter.
-    _step = AddLabel(view, CGRectMake(208, 423, 100, 24), Display(20), Text());
-    _stepNote = AddLabel(view, CGRectMake(208, 447, 100, 16), Sans(12), Dim());
-    _stepNote.text = @"exposure";
-    [self showStep];
+    // The flash mirrors the gallery on the other side of the shutter.
+    _flash = AddGhost(view, CGPointMake(320 - 46, kShutterAt.y), FlashImage(_camera.flash), self, @selector(toggleFlash));
+    [self showControls:NO];
 }
 
-- (void)showStep {
-    BOOL second = _first != nil;
-    _step.text = second ? @"Second" : @"First";
-    _ghost.hidden = !second;
-    _redo.hidden = !second;
-    [_shutter setImage:ShutterImage(second ? _firstPalette : nil) forState:UIControlStateNormal];
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
+    return ![touch.view isKindOfClass:[UIControl class]];
+}
+
+// Which buttons there are: the X only once there's a first shot, the flash only on a camera with one.
+- (void)showControls:(BOOL)animated {
+    BOOL second = _first != nil, flash = _camera.hasFlash;
+    _redo.enabled = second && !_busy;
+    _flash.enabled = flash;
+    _flip.enabled = _shutter.enabled = _gallery.enabled = !_busy;
+    [UIView animateWithDuration:animated ? 0.3 : 0 animations:^{
+        _redo.alpha = second ? 1 : 0;
+        _flash.alpha = flash ? 1 : 0;
+    }];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     NSString *path = [[Exposure latest] thumbPath];
+    _popThumb = path && _thumbShown && ![path isEqualToString:_thumbShown]; // a photo just saved
+    [_thumbShown release];
+    _thumbShown = [path copy];
     _galleryThumb.image = path ? [UIImage imageWithContentsOfFile:path] : nil;
-    [self showStep];
+    if (_popThumb) _galleryThumb.alpha = 0;
     [_camera start];
+}
+
+// A newly saved photo drops into the gallery button.
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (!_popThumb) return;
+    _popThumb = NO;
+    _galleryThumb.transform = CGAffineTransformMakeScale(1.6, 1.6);
+    [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        _galleryThumb.alpha = 1;
+        _galleryThumb.transform = CGAffineTransformIdentity;
+    } completion:nil];
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
     [_camera stop];
+    if (_resetWhenHidden) {
+        _resetWhenHidden = NO;
+        [self forgetFirst];
+        _ghost.alpha = 0;
+        _disc.image = nil;
+        [self showControls:NO];
+    }
 }
 
 - (void)focus:(UITapGestureRecognizer *)tap {
@@ -168,60 +253,158 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
 
 // Sliding a finger across the picture fades the ghost in and out.
 - (void)fade:(UIPanGestureRecognizer *)pan {
-    if (!_first) return;
+    if (!_first || _busy) return;
     CGFloat dx = [pan translationInView:_frame].x;
     [pan setTranslation:CGPointZero inView:_frame];
-    _ghost.alpha = MIN(0.9, MAX(0.1, _ghost.alpha + dx / 300));
-    _opacity.text = [NSString stringWithFormat:@"Ghost %d%%", (int)(_ghost.alpha * 100 + 0.5)];
+    _ghostLevel = MIN(0.9, MAX(0.1, _ghostLevel + dx / 300));
+    _ghost.alpha = _ghostLevel;
+    _levelFill.frame = CGRectMake(0, 0, round(56 * (_ghostLevel - 0.1) / 0.8), 3);
     BOOL done = pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled;
-    [UIView animateWithDuration:done ? 0.6 : 0.1 delay:done ? 0.5 : 0 options:UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{ _opacity.alpha = done ? 0 : 1; } completion:nil];
+    [UIView animateWithDuration:done ? 0.5 : 0.12 delay:done ? 0.5 : 0 options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{ _level.alpha = done ? 0 : 1; } completion:nil];
 }
 
 - (void)flip {
-    if (_shooting) return;
+    if (_busy) return;
     [UIView transitionWithView:_frame duration:0.4
                        options:_camera.front ? UIViewAnimationOptionTransitionFlipFromLeft : UIViewAnimationOptionTransitionFlipFromRight
-                    animations:^{ [_camera flip]; } completion:nil];
+                    animations:^{ [_camera flip]; } completion:^(BOOL finished) { [self showControls:YES]; }];
+}
+
+- (void)toggleFlash {
+    _camera.flash = !_camera.flash;
+    [[NSUserDefaults standardUserDefaults] setBool:_camera.flash forKey:@"flash"];
+    [UIView transitionWithView:_flash duration:0.15 options:UIViewAnimationOptionTransitionCrossDissolve
+                    animations:^{ [_flash setImage:FlashImage(_camera.flash) forState:UIControlStateNormal]; } completion:nil];
+}
+
+#pragma mark - Shooting
+
+// The disc gives under a finger.
+- (void)press {
+    [UIView animateWithDuration:0.1 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{ _disc.transform = CGAffineTransformMakeScale(0.88, 0.88); } completion:nil];
+}
+
+- (void)unpress {
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{ _disc.transform = CGAffineTransformIdentity; } completion:nil];
+}
+
+// While the camera and then the phone work on a shot, the disc stays small and breathes.
+- (void)breathe:(BOOL)on {
+    if (!on) {
+        [_disc.layer removeAnimationForKey:@"breathe"];
+        [self unpress];
+        return;
+    }
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{ _disc.transform = CGAffineTransformMakeScale(0.8, 0.8); } completion:nil];
+    CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    pulse.fromValue = [NSNumber numberWithFloat:1];
+    pulse.toValue = [NSNumber numberWithFloat:0.3];
+    pulse.duration = 0.45;
+    pulse.autoreverses = YES;
+    pulse.repeatCount = HUGE_VALF;
+    pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [_disc.layer addAnimation:pulse forKey:@"breathe"];
+}
+
+- (void)setBusy:(BOOL)busy {
+    _busy = busy;
+    [self breathe:busy];
+    [self showControls:NO];
 }
 
 - (void)shoot {
-    if (_shooting || !_camera.ready) return;
-    _shooting = YES;
-    _shutter.enabled = NO;
-    UIView *flash = [[[UIView alloc] initWithFrame:_frame.bounds] autorelease];
-    flash.backgroundColor = Black();
-    flash.userInteractionEnabled = NO;
-    [_frame addSubview:flash];
-    [UIView animateWithDuration:0.35 animations:^{ flash.alpha = 0; } completion:^(BOOL finished) { [flash removeFromSuperview]; }];
+    if (_busy || !_camera.ready) {
+        [self unpress];
+        return;
+    }
+    [self setBusy:YES];
+    UIView *blink = [[[UIView alloc] initWithFrame:_frame.bounds] autorelease];
+    blink.backgroundColor = Black();
+    blink.userInteractionEnabled = NO;
+    [_frame addSubview:blink];
+    [UIView animateWithDuration:0.35 animations:^{ blink.alpha = 0; } completion:^(BOOL finished) { [blink removeFromSuperview]; }];
     [_camera shoot:^(NSData *jpeg, UIImageOrientation turn) {
-        _shooting = NO;
-        _shutter.enabled = YES;
-        if (!jpeg) return;
-        if (!_first) {
-            _first = [jpeg retain];
-            // Turned back the way the preview showed it, so a sideways shot lines up with a sideways phone.
-            UIImage *upright = Fitted([UIImage imageWithData:jpeg], 400, 0);
-            UIImage *turned = [UIImage imageWithCGImage:upright.CGImage scale:upright.scale orientation:turn];
-            _ghost.image = Filled(turned, kFrame.size, 0);
-            [_firstPalette release];
-            _firstPalette = [GrayFrom(_ghost.image) retain];
-            [self showStep];
-            return;
+        if (!jpeg) {
+            [self setBusy:NO];
+        } else if (!_first) {
+            [self develop:jpeg turn:turn];
+        } else {
+            // The next screen blends them; it starts from the first shot while it works.
+            ResultController *result = [[[ResultController alloc] initWithFirst:_first second:jpeg blend:0 preview:_firstUpright] autorelease];
+            _resetWhenHidden = YES;
+            [self.navigationController pushViewController:result animated:YES];
+            [self setBusy:NO];
         }
-        ResultController *result = [[[ResultController alloc] initWithFirst:_first second:jpeg blend:0] autorelease];
-        [self redo];
-        [self.navigationController pushViewController:result animated:YES];
     }];
 }
 
-- (void)redo {
+// Shrinks the first shot to screen size off the main thread, then lands it in the shutter.
+- (void)develop:(NSData *)jpeg turn:(UIImageOrientation)turn {
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+        UIImage *upright = Fitted([UIImage imageWithData:jpeg], 400, 0);
+        // Turned back the way the preview showed it, so a sideways shot lines up with a sideways phone.
+        UIImage *turned = [UIImage imageWithCGImage:upright.CGImage scale:upright.scale orientation:turn];
+        UIImage *ghost = Filled(turned, kFrame.size, 0);
+        dispatch_async(dispatch_get_main_queue(), ^{ [self land:jpeg upright:upright ghost:ghost]; });
+        [pool drain];
+    });
+}
+
+- (void)land:(NSData *)jpeg upright:(UIImage *)upright ghost:(UIImage *)ghost {
+    _first = [jpeg retain];
+    _firstUpright = [upright retain];
+    _ghost.image = ghost;
+    [_disc.layer removeAnimationForKey:@"breathe"];
+    _disc.alpha = 0;
+
+    // The photo, full size where it was taken, shrinks into the middle of the shutter.
+    UIImageView *flyer = [[[UIImageView alloc] initWithFrame:kFrame] autorelease];
+    flyer.image = ghost;
+    flyer.contentMode = UIViewContentModeScaleAspectFill;
+    flyer.clipsToBounds = YES;
+    flyer.layer.cornerRadius = kDisc / 2;
+    [self.view addSubview:flyer];
+    CABasicAnimation *round = [CABasicAnimation animationWithKeyPath:@"cornerRadius"];
+    round.fromValue = [NSNumber numberWithFloat:16];
+    round.toValue = [NSNumber numberWithFloat:kDisc / 2];
+    round.duration = 0.5;
+    round.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [flyer.layer addAnimation:round forKey:@"round"];
+    [UIView animateWithDuration:0.5 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+        flyer.frame = CGRectMake(kShutterAt.x - kDisc / 2, kShutterAt.y - kDisc / 2, kDisc, kDisc);
+    } completion:^(BOOL finished) {
+        _disc.image = ghost;
+        _disc.alpha = 1;
+        _disc.transform = CGAffineTransformMakeScale(1.12, 1.12);
+        [flyer removeFromSuperview];
+        _busy = NO;
+        [self showControls:YES];
+        [self unpress];
+    }];
+    // Meanwhile its ghost settles over the picture.
+    [UIView animateWithDuration:0.5 delay:0.3 options:0 animations:^{ _ghost.alpha = _ghostLevel; } completion:nil];
+}
+
+- (void)forgetFirst {
     [_first release];
     _first = nil;
-    [_firstPalette release];
-    _firstPalette = nil;
-    _ghost.image = nil;
-    [self showStep];
+    [_firstUpright release];
+    _firstUpright = nil;
+}
+
+// Back to the first shot: the ghost fades and the shutter goes plain again.
+- (void)redo {
+    if (_busy || !_first) return;
+    [self forgetFirst];
+    [UIView animateWithDuration:0.3 animations:^{ _ghost.alpha = 0; } completion:^(BOOL finished) { if (!_first) _ghost.image = nil; }];
+    [UIView transitionWithView:_disc duration:0.3 options:UIViewAnimationOptionTransitionCrossDissolve
+                    animations:^{ _disc.image = nil; } completion:nil];
+    [self showControls:YES];
 }
 
 - (void)openGallery {
@@ -231,7 +414,8 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
 - (void)dealloc {
     [_camera release];
     [_first release];
-    [_firstPalette release];
+    [_firstUpright release];
+    [_thumbShown release];
     [super dealloc];
 }
 
