@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<!-- The home screen icon: "echo" in Blur on black, large enough to run off both sides, lettered in Rose:
+     dusty pink, mauve, peach, stone and coral, set in a 3 by 4 grid and smoothed together.
+     make_icon.sh photographs it. The canvas is a little larger than the 57 point badge, as iOS wants
+     for icons with their own corners. -->
+<html><head><meta charset="utf-8"><style>
+@font-face { font-family: Blur; src: url(../resources/fonts/Blur.ttf); }
+html, body { margin: 0; background: transparent; }
+.badge { position: absolute; left: 1px; top: 0.5px; width: 57px; height: 57px; border-radius: 10px; background: #0a0909;
+         overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.badge::after { content: ""; position: absolute; inset: 0; border-radius: 10px; box-shadow: inset 0 0 0 0.6px rgba(255, 255, 255, 0.16); }
+.word { font-family: Blur; font-size: 28px; line-height: 1; padding-bottom: 4px; letter-spacing: -0.3px; white-space: nowrap; color: transparent;
+        -webkit-background-clip: text; background-clip: text; background-size: 100% 100%; background-image: url(rose.png); }
+</style></head>
+<body><div class="badge"><div class="word">echo</div></div></body></html>

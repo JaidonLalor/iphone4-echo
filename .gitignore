@@ -1,0 +1,4 @@
+build/
+__pycache__/
+# Blur is a commercial typeface (FF Blur): keep it out of the repo
+resources/fonts/Blur.ttf

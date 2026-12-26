@@ -1,0 +1,8 @@
+Package: local.echo
+Name: Echo
+Version: 0.2
+Architecture: iphoneos-arm
+Section: Applications
+Maintainer: local
+Depends: firmware (>= 4.0)
+Description: Double exposure camera for iOS 4.2.6
