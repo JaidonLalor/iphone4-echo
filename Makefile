@@ -11,7 +11,7 @@ SSH       := ssh -p 2222 -o BatchMode=yes -o HostKeyAlgorithms=+ssh-rsa -o LogLe
 
 CFLAGS  := -target armv7-apple-ios4.2 -isysroot $(SDK) -Os -Wall -fno-objc-arc -Wno-deprecated-declarations
 LDFLAGS := --ld-path=$(TOOLCHAIN)/bin/arm-apple-darwin11-ld -framework UIKit -framework Foundation -framework CoreGraphics \
-           -framework QuartzCore -framework AVFoundation -framework CoreMedia
+           -framework QuartzCore -framework ImageIO -framework AVFoundation -framework CoreMedia
 
 .PHONY: all install icon clean
 

@@ -3,11 +3,12 @@
 #import "Exposure.h"
 #import "GalleryController.h"
 #import "ResultController.h"
+#import "Shot.h"
 #import "Theme.h"
 #import <QuartzCore/QuartzCore.h>
 
-// The camera screen: the picture in a rounded frame, flip at its top left and, once there is a first
-// shot, an X at its top right to start again. Below it the gallery, the shutter, and the flash.
+// The camera screen: the picture in a rounded frame, flip at its top left, a photo from the phone
+// instead at its bottom left and, once there is a first shot, an X at its top right to start again. Below it the gallery, the shutter, and the flash.
 // After the first shot, the photo shrinks into the shutter's middle and stays there, and a ghost of it
 // sits over the picture to line the second one up. No words: the shutter says which shot is next.
 
@@ -84,6 +85,35 @@ static UIImage *FlipImage(void) {
     return image;
 }
 
+// A small landscape with a plus at its corner: use a photo already on the phone.
+static UIImage *UploadImage(void) {
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(28, 26), NO, 0);
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    [Text() setStroke];
+    CGContextSetLineWidth(c, 2);
+    CGContextSetLineCap(c, kCGLineCapRound);
+    CGContextSetLineJoin(c, kCGLineJoinRound);
+    // The frame stops short of the plus.
+    CGContextMoveToPoint(c, 15, 6);
+    CGContextAddArcToPoint(c, 1, 6, 1, 24, 3.5);
+    CGContextAddArcToPoint(c, 1, 24, 23, 24, 3.5);
+    CGContextAddArcToPoint(c, 23, 24, 23, 6, 3.5);
+    CGContextAddLineToPoint(c, 23, 14);
+    CGContextMoveToPoint(c, 2, 20);
+    CGContextAddLineToPoint(c, 8.5, 13);
+    CGContextAddLineToPoint(c, 13.5, 18.5);
+    CGContextAddLineToPoint(c, 16.5, 15.5);
+    CGContextAddLineToPoint(c, 22, 21);
+    CGContextMoveToPoint(c, 23, 2);
+    CGContextAddLineToPoint(c, 23, 10);
+    CGContextMoveToPoint(c, 19, 6);
+    CGContextAddLineToPoint(c, 27, 6);
+    CGContextStrokePath(c);
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
+}
+
 // A bare icon on top of the picture, with a soft shadow so it shows on light photos too.
 static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, id target, SEL action) {
     UIButton *button = AddGhost(view, center, icon, target, action);
@@ -94,23 +124,39 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
     return button;
 }
 
-@interface CameraController () <UIGestureRecognizerDelegate>
+@interface CameraController () <UIGestureRecognizerDelegate, UINavigationControllerDelegate, UIImagePickerControllerDelegate>
 @end
 
 @implementation CameraController {
     Camera *_camera;
-    UIView *_frame, *_level, *_levelFill;
+    UIView *_kept, *_frame, *_level, *_levelFill;
     UIImageView *_ghost, *_disc, *_galleryThumb;
-    UIButton *_shutter, *_redo, *_flip, *_flash, *_gallery;
-    NSData *_first;
+    UIButton *_shutter, *_redo, *_flip, *_flash, *_gallery, *_upload;
+    Shot *_first;
     UIImage *_firstUpright; // the first shot, screen sized and the right way up, for the next screen to start from
     CGFloat _ghostLevel;
     NSString *_thumbShown;
     BOOL _busy, _resetWhenHidden, _popThumb;
+    BOOL _shown, _passing; // on screen; only here on the way from the picker to the next screen
+    void (^_replace)(Shot *shot); // set when taking one shot over
 }
 
+- (id)initReplacingUnder:(UIImage *)other done:(void (^)(Shot *shot))done {
+    if (!(self = [super init])) return nil;
+    _firstUpright = [other retain];
+    _replace = [done copy];
+    return self;
+}
+
+
+// A memory warning takes away the view of a screen that is covered, and the photo picker is large enough
+// to cause one. This view holds a shot and a camera, so it is kept, and handed back when asked for again.
 - (void)loadView {
-    UIView *view = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 480)] autorelease];
+    if (_kept) {
+        self.view = _kept;
+        return;
+    }
+    UIView *view = _kept = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
     view.backgroundColor = Black();
     self.view = view;
     _ghostLevel = kGhost;
@@ -141,6 +187,7 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
 
     _flip = AddOverlayButton(_frame, CGPointMake(28, 28), FlipImage(), self, @selector(flip));
     _redo = AddOverlayButton(_frame, CGPointMake(300 - 28, 28), GlyphImage(GlyphClose, Text()), self, @selector(redo));
+    _upload = AddOverlayButton(_frame, CGPointMake(30, 400 - 28), UploadImage(), self, @selector(upload));
 
     // How strong the ghost is, while a finger slides it: a short bar at the top, no numbers.
     _level = [[[UIView alloc] initWithFrame:CGRectMake(150 - 36, 22, 72, 12)] autorelease];
@@ -184,6 +231,15 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
 
     // The flash mirrors the gallery on the other side of the shutter.
     _flash = AddGhost(view, CGPointMake(320 - 46, kShutterAt.y), FlashImage(_camera.flash), self, @selector(toggleFlash));
+    if (_replace) {
+        // A wide one is turned to suit the phone held sideways.
+        UIImage *other = _firstUpright;
+        if (other.size.width > other.size.height)
+            other = [UIImage imageWithCGImage:other.CGImage scale:other.scale orientation:UIImageOrientationRight];
+        _ghost.image = _disc.image = Filled(other, kFrame.size, 0);
+        _ghost.alpha = _ghostLevel;
+        _gallery.hidden = YES;
+    }
     [self showControls:NO];
 }
 
@@ -193,10 +249,10 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
 
 // Which buttons there are: the X only once there's a first shot, the flash only on a camera with one.
 - (void)showControls:(BOOL)animated {
-    BOOL second = _first != nil, flash = _camera.hasFlash;
+    BOOL second = _first || _replace, flash = _camera.hasFlash;
     _redo.enabled = second && !_busy;
     _flash.enabled = flash;
-    _flip.enabled = _shutter.enabled = _gallery.enabled = !_busy;
+    _flip.enabled = _upload.enabled = _shutter.enabled = _gallery.enabled = !_busy;
     [UIView animateWithDuration:animated ? 0.3 : 0 animations:^{
         _redo.alpha = second ? 1 : 0;
         _flash.alpha = flash ? 1 : 0;
@@ -211,12 +267,15 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
     _thumbShown = [path copy];
     _galleryThumb.image = path ? [UIImage imageWithContentsOfFile:path] : nil;
     if (_popThumb) _galleryThumb.alpha = 0;
-    [_camera start];
+    BOOL flash = [[NSUserDefaults standardUserDefaults] boolForKey:@"flash"];
+    if (flash != _camera.flash) [self toggleFlash]; // changed while taking a shot over
+    if (!_passing) [_camera start]; // it takes a moment, wasted if this screen is about to go
 }
 
 // A newly saved photo drops into the gallery button.
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    _shown = YES;
     if (!_popThumb) return;
     _popThumb = NO;
     _galleryThumb.transform = CGAffineTransformMakeScale(1.6, 1.6);
@@ -228,6 +287,7 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
+    _shown = NO;
     [_camera stop];
     if (_resetWhenHidden) {
         _resetWhenHidden = NO;
@@ -253,7 +313,7 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
 
 // Sliding a finger across the picture fades the ghost in and out.
 - (void)fade:(UIPanGestureRecognizer *)pan {
-    if (!_first || _busy) return;
+    if (!(_first || _replace) || _busy) return;
     CGFloat dx = [pan translationInView:_frame].x;
     [pan setTranslation:CGPointZero inView:_frame];
     _ghostLevel = MIN(0.9, MAX(0.1, _ghostLevel + dx / 300));
@@ -328,35 +388,80 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
     [_frame addSubview:blink];
     [UIView animateWithDuration:0.35 animations:^{ blink.alpha = 0; } completion:^(BOOL finished) { [blink removeFromSuperview]; }];
     [_camera shoot:^(NSData *jpeg, UIImageOrientation turn) {
-        if (!jpeg) {
-            [self setBusy:NO];
-        } else if (!_first) {
-            [self develop:jpeg turn:turn];
-        } else {
-            // The next screen blends them; it starts from the first shot while it works.
-            ResultController *result = [[[ResultController alloc] initWithFirst:_first second:jpeg blend:0 preview:_firstUpright] autorelease];
-            _resetWhenHidden = YES;
-            [self.navigationController pushViewController:result animated:YES];
-            [self setBusy:NO];
-        }
+        [self took:[Shot shotWithJPEG:jpeg] turn:turn];
     }];
 }
 
+// A shot, from the camera or uploaded: the first lands in the shutter, the second goes on to be blended.
+- (void)took:(Shot *)shot turn:(UIImageOrientation)turn {
+    _passing = NO;
+    if (!shot) {
+        [self setBusy:NO];
+        [_camera start];
+    } else if (_replace) {
+        _replace(shot);
+        [self.navigationController popViewControllerAnimated:YES];
+    } else if (!_first) {
+        [self develop:shot turn:turn];
+    } else {
+        // The next screen blends them; it starts from the first shot while it works.
+        ResultController *result = [[[ResultController alloc] initWithFirst:_first second:shot preview:_firstUpright] autorelease];
+        _resetWhenHidden = YES;
+        [self.navigationController pushViewController:result animated:YES];
+        [self setBusy:NO];
+    }
+}
+
+#pragma mark - Uploading
+
+- (void)upload {
+    if (_busy || ![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypePhotoLibrary]) return;
+    UIImagePickerController *picker = [[[UIImagePickerController alloc] init] autorelease];
+    picker.sourceType = UIImagePickerControllerSourceTypePhotoLibrary;
+    picker.delegate = self;
+    [self.navigationController presentModalViewController:picker animated:YES];
+}
+
+- (void)putAway:(UIImagePickerController *)picker {
+    [[UIApplication sharedApplication] setStatusBarHidden:YES withAnimation:UIStatusBarAnimationNone]; // the picker can bring it back
+    [self.navigationController dismissModalViewControllerAnimated:YES];
+}
+
+- (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker { [self putAway:picker]; }
+
+- (void)imagePickerController:(UIImagePickerController *)picker didFinishPickingMediaWithInfo:(NSDictionary *)info {
+    UIImage *image = [info objectForKey:UIImagePickerControllerOriginalImage];
+    _passing = image && (_first || _replace);
+    [self putAway:picker];
+    if (!image) return;
+    [self setBusy:YES];
+    [self arrive:[Shot shotWithUpload:image]];
+}
+
+// Not before the picker is gone: moving to another screen while one is still sliding can lose it.
+- (void)arrive:(Shot *)shot {
+    if (_shown) [self took:shot turn:UIImageOrientationUp];
+    else [self performSelector:@selector(arrive:) withObject:shot afterDelay:0.05];
+}
+
+#pragma mark - The first shot
+
 // Shrinks the first shot to screen size off the main thread, then lands it in the shutter.
-- (void)develop:(NSData *)jpeg turn:(UIImageOrientation)turn {
+- (void)develop:(Shot *)shot turn:(UIImageOrientation)turn {
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
         NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-        UIImage *upright = Fitted([UIImage imageWithData:jpeg], 400, 0);
+        UIImage *upright = Fitted([shot reduced], 400, 0);
         // Turned back the way the preview showed it, so a sideways shot lines up with a sideways phone.
         UIImage *turned = [UIImage imageWithCGImage:upright.CGImage scale:upright.scale orientation:turn];
         UIImage *ghost = Filled(turned, kFrame.size, 0);
-        dispatch_async(dispatch_get_main_queue(), ^{ [self land:jpeg upright:upright ghost:ghost]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ [self land:shot upright:upright ghost:ghost]; });
         [pool drain];
     });
 }
 
-- (void)land:(NSData *)jpeg upright:(UIImage *)upright ghost:(UIImage *)ghost {
-    _first = [jpeg retain];
+- (void)land:(Shot *)shot upright:(UIImage *)upright ghost:(UIImage *)ghost {
+    _first = [shot retain];
+    [shot settle];
     _firstUpright = [upright retain];
     _ghost.image = ghost;
     [_disc.layer removeAnimationForKey:@"breathe"];
@@ -399,7 +504,12 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
 
 // Back to the first shot: the ghost fades and the shutter goes plain again.
 - (void)redo {
-    if (_busy || !_first) return;
+    if (_busy) return;
+    if (_replace) {
+        [self.navigationController popViewControllerAnimated:YES];
+        return;
+    }
+    if (!_first) return;
     [self forgetFirst];
     [UIView animateWithDuration:0.3 animations:^{ _ghost.alpha = 0; } completion:^(BOOL finished) { if (!_first) _ghost.image = nil; }];
     [UIView transitionWithView:_disc duration:0.3 options:UIViewAnimationOptionTransitionCrossDissolve
@@ -416,6 +526,8 @@ static UIButton *AddOverlayButton(UIView *view, CGPoint center, UIImage *icon, i
     [_first release];
     [_firstUpright release];
     [_thumbShown release];
+    [_replace release];
+    [_kept release];
     [super dealloc];
 }
 

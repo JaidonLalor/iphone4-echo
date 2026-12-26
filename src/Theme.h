@@ -5,6 +5,7 @@
 
 UIColor *Black(void);   // backgrounds
 UIColor *Raised(void);  // pills and empty photo frames
+UIColor *Lit(void);     // the pill behind the chosen one in a row
 UIColor *Line(void);    // hairlines
 UIColor *Text(void);    // ivory: the words in Blur, and light pills
 UIColor *Dim(void);     // gray: small text and button labels
@@ -29,6 +30,8 @@ void Round(UIView *view, CGFloat radius);
 UIImage *Filled(UIImage *image, CGSize size, CGFloat scale);
 // The picture upright and whole, its longer side longest points.
 UIImage *Fitted(UIImage *image, CGFloat longest, CGFloat scale);
+// A photo from its file, upright, its longer side at most pixels: far quicker than reading it whole.
+UIImage *Reduced(NSData *photo, CGFloat pixels);
 // The largest size of the same shape as aspect that fits in box.
 CGSize FitSize(CGSize aspect, CGSize box);
 

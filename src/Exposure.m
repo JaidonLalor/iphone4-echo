@@ -1,5 +1,4 @@
 #import "Exposure.h"
-#import "Blend.h"
 #import "Theme.h"
 
 // The app was called Double at first; its photos move over the first time they're asked for.
@@ -16,7 +15,7 @@ static NSString *Root(void) {
 
 @implementation Exposure
 
-@synthesize folder = _folder, date = _date, blend = _blend;
+@synthesize folder = _folder, date = _date, blend = _blend, firstLook = _firstLook, secondLook = _secondLook;
 
 - (id)initWithFolder:(NSString *)folder {
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[folder stringByAppendingPathComponent:@"info.plist"]];
@@ -28,8 +27,12 @@ static NSString *Root(void) {
     _folder = [folder copy];
     _date = [[info objectForKey:@"date"] retain];
     _blend = BlendNamed([info objectForKey:@"blend"]);
+    _firstLook = LookFromArray([info objectForKey:@"first"]);
+    _secondLook = LookFromArray([info objectForKey:@"second"]);
     return self;
 }
+
+- (Exposure *)reloaded { return [[[Exposure alloc] initWithFolder:_folder] autorelease]; }
 
 + (NSArray *)all {
     NSMutableArray *all = [NSMutableArray array];
@@ -66,8 +69,8 @@ static NSData *TileData(UIImage *photo) {
     UIImage *tile = [UIImage imageWithContentsOfFile:path];
     return tile ? [UIImage imageWithCGImage:tile.CGImage scale:2 orientation:UIImageOrientationUp] : nil;
 }
-- (NSData *)firstShot { return [NSData dataWithContentsOfFile:[_folder stringByAppendingPathComponent:@"first.jpg"]]; }
-- (NSData *)secondShot { return [NSData dataWithContentsOfFile:[_folder stringByAppendingPathComponent:@"second.jpg"]]; }
+- (Shot *)firstShot { return [Shot shotWithJPEG:[NSData dataWithContentsOfFile:[_folder stringByAppendingPathComponent:@"first.jpg"]]]; }
+- (Shot *)secondShot { return [Shot shotWithJPEG:[NSData dataWithContentsOfFile:[_folder stringByAppendingPathComponent:@"second.jpg"]]]; }
 
 - (void)remove {
     [[NSFileManager defaultManager] removeItemAtPath:_folder error:NULL];
@@ -82,37 +85,76 @@ static NSString *NewFolder(NSDate *date) {
     return folder;
 }
 
-+ (void)saveFirst:(NSData *)first second:(NSData *)second blend:(int)blend done:(void (^)(Exposure *saved))done {
-    first = [first retain];
-    second = [second retain];
+static const CGFloat kLongest = 2592; // the camera's own; uploads can be larger
+
+// Each shot is let go once its layer is made: two full size photos and a layer is a lot of memory here.
+static CGContextRef LayerFrom(NSData *shot, Look look, CGSize size) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    CGContextRef layer = NewLayer([UIImage imageWithData:shot], look, size, 1, NO);
+    [pool drain];
+    return layer;
+}
+
+static UIImage *Developed(NSData *first, Look firstLook, NSData *second, Look secondLook, int blend) {
+    CGSize a = [UIImage imageWithData:first].size, b = [UIImage imageWithData:second].size;
+    if (a.width < 1 || b.width < 1) return nil;
+    // As large as the larger shot: a front camera one is smaller.
+    CGFloat longest = MIN(kLongest, MAX(MAX(a.width, a.height), MAX(b.width, b.height)));
+    CGSize size = FitSize(PhotoShape(a, b), CGSizeMake(longest, longest));
+    CGContextRef under = LayerFrom(first, firstLook, size), over = LayerFrom(second, secondLook, size);
+    UIImage *photo = nil;
+    if (under && over) {
+        Lay(under, over, firstLook.opacity, secondLook.opacity, blend);
+        photo = LayerImage(under, 1);
+    }
+    CGContextRelease(under);
+    CGContextRelease(over);
+    return photo;
+}
+
+// Puts the folder made at from where to is, keeping what was there until the new one is in place.
+static BOOL Replace(NSString *to, NSString *from) {
+    NSFileManager *files = [NSFileManager defaultManager];
+    NSString *aside = [from stringByAppendingString:@"-old"];
+    if (![files moveItemAtPath:to toPath:aside error:NULL]) return NO;
+    if (![files moveItemAtPath:from toPath:to error:NULL]) {
+        [files moveItemAtPath:aside toPath:to error:NULL];
+        return NO;
+    }
+    [files removeItemAtPath:aside error:NULL];
+    return YES;
+}
+
++ (void)saveFirst:(Shot *)firstShot look:(Look)firstLook second:(Shot *)secondShot look:(Look)secondLook blend:(int)blend
+        replacing:(Exposure *)old done:(void (^)(Exposure *saved))done {
     done = [done copy];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-        NSDate *date = [NSDate date];
-        NSString *folder = NewFolder(date);
-        BOOL ok = [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
-        UIImage *photo = nil;
+        NSData *first = [firstShot jpeg], *second = [secondShot jpeg];
+        NSDate *date = old ? old.date : [NSDate date];
+        NSString *folder = [(old ? old.folder : NewFolder(date)) retain];
+        // An edit is made beside the others, then swapped in, so a failure leaves the old one whole.
+        NSString *work = old ? [NSString stringWithFormat:@"%@-edit-%.0f", Root(), [NSDate timeIntervalSinceReferenceDate]] : folder;
+        UIImage *photo = [Developed(first, firstLook, second, secondLook, blend) retain];
+        BOOL ok = photo && [[NSFileManager defaultManager] createDirectoryAtPath:work withIntermediateDirectories:YES attributes:nil error:NULL];
         if (ok) {
-            UIImage *a = [UIImage imageWithData:first], *b = [UIImage imageWithData:second];
-            // The first shot's shape, as large as the larger shot: a front camera one is smaller.
-            CGFloat longest = MAX(MAX(a.size.width, a.size.height), MAX(b.size.width, b.size.height));
-            CGSize size = FitSize(a.size, CGSizeMake(longest, longest));
-            photo = [Blend(a, b, blend, size, 1) retain];
-            NSDictionary *info = [NSDictionary dictionaryWithObjectsAndKeys:date, @"date", BlendName(blend), @"blend", nil];
-            ok = [first writeToFile:[folder stringByAppendingPathComponent:@"first.jpg"] atomically:NO]
-                && [second writeToFile:[folder stringByAppendingPathComponent:@"second.jpg"] atomically:NO]
-                && [UIImageJPEGRepresentation(Filled(photo, CGSizeMake(151, 151), 2), 0.85) writeToFile:[folder stringByAppendingPathComponent:@"thumb.jpg"] atomically:NO]
-                && [TileData(photo) writeToFile:[folder stringByAppendingPathComponent:@"tile.jpg"] atomically:NO]
-                && [info writeToFile:[folder stringByAppendingPathComponent:@"info.plist"] atomically:NO]
-                && [UIImageJPEGRepresentation(photo, 0.92) writeToFile:[folder stringByAppendingPathComponent:@"photo.jpg"] atomically:YES];
-            NSLog(@"Echo: saved %@ %dx%d %@", [folder lastPathComponent], (int)size.width, (int)size.height, ok ? @"ok" : @"FAILED");
+            NSDictionary *info = [NSDictionary dictionaryWithObjectsAndKeys:date, @"date", BlendName(blend), @"blend",
+                                  LookToArray(firstLook), @"first", LookToArray(secondLook), @"second", nil];
+            ok = [first writeToFile:[work stringByAppendingPathComponent:@"first.jpg"] atomically:NO]
+                && [second writeToFile:[work stringByAppendingPathComponent:@"second.jpg"] atomically:NO]
+                && [UIImageJPEGRepresentation(Filled(photo, CGSizeMake(151, 151), 2), 0.85) writeToFile:[work stringByAppendingPathComponent:@"thumb.jpg"] atomically:NO]
+                && [TileData(photo) writeToFile:[work stringByAppendingPathComponent:@"tile.jpg"] atomically:NO]
+                && [info writeToFile:[work stringByAppendingPathComponent:@"info.plist"] atomically:NO]
+                && [UIImageJPEGRepresentation(photo, 0.92) writeToFile:[work stringByAppendingPathComponent:@"photo.jpg"] atomically:YES]
+                && (!old || Replace(folder, work));
+            if (!ok) [[NSFileManager defaultManager] removeItemAtPath:work error:NULL];
         }
-        [first release];
-        [second release];
+        NSLog(@"Echo: saved %@ %dx%d %@", [folder lastPathComponent], (int)photo.size.width, (int)photo.size.height, ok ? @"ok" : @"FAILED");
         dispatch_async(dispatch_get_main_queue(), ^{
             if (ok) UIImageWriteToSavedPhotosAlbum(photo, nil, NULL, NULL);
             [photo release];
             done(ok ? [[[Exposure alloc] initWithFolder:folder] autorelease] : nil);
+            [folder release];
             [done release];
         });
         [pool drain];

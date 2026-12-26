@@ -1,10 +1,12 @@
 #import "Theme.h"
+#import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 
 #define RGB(r, g, b) static UIColor *color; if (!color) color = [[UIColor colorWithRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:1] retain]; return color
 
 UIColor *Black(void) { RGB(10, 9, 9); }
 UIColor *Raised(void) { RGB(31, 29, 29); }
+UIColor *Lit(void) { RGB(74, 69, 68); }
 UIColor *Line(void) { RGB(42, 39, 39); }
 UIColor *Text(void) { RGB(236, 229, 227); }
 UIColor *Dim(void) { RGB(122, 116, 114); }
@@ -103,6 +105,20 @@ CGSize FitSize(CGSize aspect, CGSize box) {
 
 UIImage *Fitted(UIImage *image, CGFloat longest, CGFloat scale) {
     return Filled(image, FitSize(image.size, CGSizeMake(longest, longest)), scale);
+}
+
+UIImage *Reduced(NSData *photo, CGFloat pixels) {
+    CGImageSourceRef source = photo ? CGImageSourceCreateWithData((CFDataRef)photo, NULL) : NULL;
+    if (!source) return nil;
+    NSDictionary *how = [NSDictionary dictionaryWithObjectsAndKeys:
+        (id)kCFBooleanTrue, (id)kCGImageSourceCreateThumbnailFromImageAlways,
+        (id)kCFBooleanTrue, (id)kCGImageSourceCreateThumbnailWithTransform,
+        [NSNumber numberWithInt:pixels], (id)kCGImageSourceThumbnailMaxPixelSize, nil];
+    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (CFDictionaryRef)how);
+    UIImage *reduced = image ? [UIImage imageWithCGImage:image] : nil;
+    CGImageRelease(image);
+    CFRelease(source);
+    return reduced;
 }
 
 static NSString *Format(NSDate *date, NSString *format) {

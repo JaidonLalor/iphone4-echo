@@ -26,7 +26,7 @@ static const CGRect kPhoto = { { 16, 50 }, { 288, 384 } }; // the most a photo c
     self.view = view;
 
     AddGhost(view, CGPointMake(26, 25), GlyphImage(GlyphBack, Text()), self, @selector(back));
-    AddPill(view, CGRectMake(168, 9, 72, 32), @"Re-blend", NO, self, @selector(reblend));
+    AddPill(view, CGRectMake(184, 9, 56, 32), @"Edit", YES, self, @selector(edit));
     AddPill(view, CGRectMake(246, 9, 58, 32), @"Delete", NO, self, @selector(askDelete));
 
     _photo = [[[UIImageView alloc] initWithFrame:kPhoto] autorelease];
@@ -40,10 +40,15 @@ static const CGRect kPhoto = { { 16, 50 }, { 288, 384 } }; // the most a photo c
         [_photo addGestureRecognizer:swipe];
     }
 
-    _date = AddLabel(view, CGRectMake(0, 441, 320, 22), Display(18), Text());
-    _date.textAlignment = NSTextAlignmentCenter;
-    _blend = AddLabel(view, CGRectMake(0, 463, 320, 16), Sans(12), Dim());
-    _blend.textAlignment = NSTextAlignmentCenter;
+    _date = AddLabel(view, CGRectMake(16, 441, 288, 22), Display(18), Text());
+    _blend = AddLabel(view, CGRectMake(16, 463, 288, 16), Sans(12), Dim());
+}
+
+// Shown again each time it comes back, since it may have just been edited.
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    Exposure *exposure = [[self exposure] reloaded];
+    if (exposure) [_exposures replaceObjectAtIndex:_index withObject:exposure];
     [self show];
 }
 
@@ -66,11 +71,10 @@ static const CGRect kPhoto = { { 16, 50 }, { 288, 384 } }; // the most a photo c
     [self show];
 }
 
-- (void)reblend {
+- (void)edit {
     Exposure *exposure = [self exposure];
-    NSData *first = [exposure firstShot], *second = [exposure secondShot];
-    if (!first || !second) return;
-    ResultController *result = [[[ResultController alloc] initWithFirst:first second:second blend:exposure.blend preview:_photo.image] autorelease];
+    ResultController *result = [[[ResultController alloc] initWithExposure:exposure preview:_photo.image] autorelease];
+    if (!result) return;
     [self.navigationController pushViewController:result animated:YES];
 }
 
