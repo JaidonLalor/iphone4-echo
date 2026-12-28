@@ -1,15 +1,85 @@
 <!DOCTYPE html>
-<!-- The home screen icon: "echo" in Blur on black, large enough to run off both sides, lettered in Rose:
-     pink, mauve, peach, raspberry and coral, set in a 3 by 4 grid and smoothed together.
-     make_icon.sh photographs it. The canvas is a little larger than the 57 point badge, as iOS wants
-     for icons with their own corners. -->
+<!-- The home screen icon: "echo" in Blur on black, lettered in Rose, with four echoes of its outline moving
+     out from it and a faint glow at the top and bottom. make_icon.sh photographs it. The canvas is a little
+     larger than the 57 point badge, as iOS wants for icons with their own corners. -->
 <html><head><meta charset="utf-8"><style>
 @font-face { font-family: Blur; src: url(../resources/fonts/Blur.ttf); }
 html, body { margin: 0; background: transparent; }
-.badge { position: absolute; left: 1px; top: 0.5px; width: 57px; height: 57px; border-radius: 10px; background: #0a0909;
-         overflow: hidden; display: flex; align-items: center; justify-content: center; }
-.badge::after { content: ""; position: absolute; inset: 0; border-radius: 10px; box-shadow: inset 0 0 0 0.6px rgba(255, 255, 255, 0.16); }
-.word { font-family: Blur; font-size: 28px; line-height: 1; padding-bottom: 4px; letter-spacing: -0.3px; white-space: nowrap; color: transparent;
-        -webkit-background-clip: text; background-clip: text; background-size: 100% 100%; background-image: url(rose.png); }
+canvas { display: block; width: 59px; height: 60px; }
+p { position: absolute; top: 100px; margin: 0; font-family: Blur; }  /* out of the picture: makes the page wait for the font */
 </style></head>
-<body><div class="badge"><div class="word">echo</div></div></body></html>
+<body><canvas id="icon"></canvas><p>echo</p>
+<script>
+const SIZE = 25;                                  // of the word, in points
+const ECHOES = [[3, 0.42], [6, 0.27], [9, 0.16], [12, 0.09]];  // how far out each one reaches, and its brightness
+const RIM = 0.7;                                  // how much brighter an echo's edge is
+const GLOW = 0.18, BEND = 0.45, CORNERS = 0.6;    // its strength, its reach in at the sides, how far the corners are turned down
+const INK = [10, 9, 9], LINE = 0.16;
+// 3 across and 4 down, smoothed together: pink, mauve, peach, raspberry, coral.
+const ROSE = [[240,108,124],[196,112,168],[252,150,112],[214,92,124],[246,104,64],[240,108,124],[252,150,112],[214,92,124],[196,112,168],[246,104,64],[240,108,124],[214,92,124]];
+
+const S = 6;                                      // drawn at 6 pixels a point, then shrunk
+const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const mix = (a, b, t) => a.map((p, i) => p + (b[i] - p) * t);
+function rose(u, v) {
+  const x = clamp(u * 3 - 0.5, 0, 2), y = clamp(v * 4 - 0.5, 0, 3), i = Math.min(1, x | 0), j = Math.min(2, y | 0), k = j * 3 + i;
+  return mix(mix(ROSE[k], ROSE[k + 1], x - i), mix(ROSE[k + 3], ROSE[k + 4], x - i), y - j);
+}
+// Reads a square grid smoothly at a point measured from the badge's center. u is samples a point.
+const reader = (grid, n, u) => (x, y) => {
+  x = clamp(x * u + n / 2 - 0.5, 0, n - 1.01); y = clamp(y * u + n / 2 - 0.5, 0, n - 1.01);
+  const i = x | 0, j = y | 0, a = x - i, b = y - j, k = j * n + i;
+  return (grid[k] * (1 - a) + grid[k + 1] * a) * (1 - b) + (grid[k + n] * (1 - a) + grid[k + n + 1] * a) * b;
+};
+// The word's coverage, 0 to 1, and its width.
+function lettering() {
+  const n = 100 * S, g = canvas(n, n).getContext('2d', { willReadFrequently: true });
+  g.scale(S, S); g.font = `${SIZE}px Blur`; g.letterSpacing = '-0.3px'; g.textAlign = 'center';
+  const m = g.measureText('echo'); g.fillText('echo', 50, 50 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+  const d = g.getImageData(0, 0, n, n).data;
+  return { at: reader(Float32Array.from({ length: n * n }, (_, i) => d[i * 4 + 3] / 255), n, S), width: m.width };
+}
+// Distance from each of n by n cells to the nearest one that is set.
+function distances(set, n) {
+  const d = Float64Array.from(set, v => v ? 0 : 1e9), f = new Float64Array(n);
+  const pass = (from, stride) => { for (let i = 0; i < n; i++) f[i] = d[from + i * stride];
+    for (let i = 0; i < n; i++) { let m = 1e9; for (let k = 0; k < n; k++) m = Math.min(m, f[k] + (i - k) ** 2); d[from + i * stride] = m; } };
+  for (let i = 0; i < n; i++) pass(i, n);
+  for (let j = 0; j < n; j++) pass(j * n, 1);
+  return d.map(Math.sqrt);
+}
+// Distance from the word in points, its holes and mouths filled in first so that echoes have no inner edges.
+function outline(at) {
+  const u = 4, n = 60 * u, close = 11 / 6 * u;
+  const near = distances(Array.from({ length: n * n }, (_, i) => at((i % n + 0.5) / u - 30, (Math.floor(i / n) + 0.5) / u - 30) > 0.5), n);
+  const outside = new Uint8Array(n * n), todo = [0]; outside[0] = 1;
+  while (todo.length) { const i = todo.pop(); for (const k of [i + 1, i - 1, i + n, i - n]) if (k >= 0 && k < n * n && !outside[k] && near[k] > close) { outside[k] = 1; todo.push(k); } }
+  return reader(distances(distances(outside, n).map(d => d > close), n).map(d => d / u), n, u);
+}
+
+function draw() {
+  const { at, width } = lettering(), far = outline(at), c = canvas(57 * S, 57 * S), q = c.getContext('2d'), img = q.createImageData(c.width, c.height);
+  for (let j = 0, o = 0; j < c.height; j++) for (let i = 0; i < c.width; i++, o += 4) {
+    const x = (i + 0.5) / S - 28.5, y = (j + 0.5) / S - 28.5, across = Math.abs(x) / 28.5, up = Math.abs(y) / 28.5;
+    const d = far(x, y), slope = Math.max(0.25, Math.hypot(far(x + 0.3, y) - far(x - 0.3, y), far(x, y + 0.3) - far(x, y - 0.3)) / 0.6);
+    let v = 0;
+    for (const [out, level] of [...ECHOES].reverse()) { const inside = (out - d) / slope;
+      v += (level * (1 + RIM * clamp(1.3 - inside * 2)) - v) * clamp(inside * 4 + 0.5); }
+    v = Math.max(at(x, y), v * clamp((31.5 - Math.abs(x)) / 9) ** 1.2);  // echoes fade out toward the sides
+    const t = clamp((up + BEND * across ** 2.4 - 0.45) / 0.55, 0, 9) ** 2, k = clamp((across * up - 0.12) / 0.6);
+    v += (1 - v) * GLOW * 1.35 * t / (t + 0.35 + 0.65 * Math.exp(-t)) * (1 - CORNERS * k * k * (3 - 2 * k));
+    const color = mix(rose(x / width + 0.5, y / (SIZE + 4) + 0.5), rose(x / 57 + 0.5, y / 57 + 0.5), clamp(Math.abs(y) / 14 - 0.8));
+    img.data.set([...mix(INK, color, v), 255], o);
+  }
+  q.putImageData(img, 0, 0);
+  const whole = canvas(59 * S, 60 * S), g = whole.getContext('2d');
+  g.scale(S, S); g.translate(1, 0.5);
+  g.save(); g.beginPath(); g.roundRect(0, 0, 57, 57, 10); g.clip(); g.drawImage(c, 0, 0, 57, 57); g.restore();
+  g.beginPath(); g.roundRect(0, 0, 57, 57, 10); g.roundRect(0.65, 0.65, 55.7, 55.7, 9.35); g.fillStyle = `rgba(255, 255, 255, ${LINE})`; g.fill('evenodd');
+  const icon = document.getElementById('icon'), to = icon.getContext('2d');
+  icon.width = 59 * devicePixelRatio; icon.height = 60 * devicePixelRatio;
+  to.imageSmoothingQuality = 'high'; to.drawImage(whole, 0, 0, icon.width, icon.height);
+}
+addEventListener('load', draw);
+</script></body></html>
