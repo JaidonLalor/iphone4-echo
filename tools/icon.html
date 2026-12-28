@@ -14,6 +14,7 @@ const SIZE = 25;                                  // of the word, in points
 const ECHOES = [[3, 0.42], [6, 0.27], [9, 0.16], [12, 0.09]];  // how far out each one reaches, and its brightness
 const RIM = 0.7;                                  // how much brighter an echo's edge is
 const GLOW = 0.18, BEND = 0.45, CORNERS = 0.6;    // its strength, its reach in at the sides, how far the corners are turned down
+const VIVID = 1.6;                                // how far colors are pushed from gray: the phone's screen mutes them
 const INK = [10, 9, 9], LINE = 0.16;
 // 3 across and 4 down, smoothed together: pink, mauve, peach, raspberry, coral.
 const ROSE = [[240,108,124],[196,112,168],[252,150,112],[214,92,124],[246,104,64],[240,108,124],[252,150,112],[214,92,124],[196,112,168],[246,104,64],[240,108,124],[214,92,124]];
@@ -22,6 +23,7 @@ const S = 6;                                      // drawn at 6 pixels a point, 
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 const mix = (a, b, t) => a.map((p, i) => p + (b[i] - p) * t);
+const vivid = c => { const gray = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]; return c.map(v => clamp(gray + (v - gray) * VIVID, 0, 255)); };
 function rose(u, v) {
   const x = clamp(u * 3 - 0.5, 0, 2), y = clamp(v * 4 - 0.5, 0, 3), i = Math.min(1, x | 0), j = Math.min(2, y | 0), k = j * 3 + i;
   return mix(mix(ROSE[k], ROSE[k + 1], x - i), mix(ROSE[k + 3], ROSE[k + 4], x - i), y - j);
@@ -69,7 +71,7 @@ function draw() {
     v = Math.max(at(x, y), v * clamp((31.5 - Math.abs(x)) / 9) ** 1.2);  // echoes fade out toward the sides
     const t = clamp((up + BEND * across ** 2.4 - 0.45) / 0.55, 0, 9) ** 2, k = clamp((across * up - 0.12) / 0.6);
     v += (1 - v) * GLOW * 1.35 * t / (t + 0.35 + 0.65 * Math.exp(-t)) * (1 - CORNERS * k * k * (3 - 2 * k));
-    const color = mix(rose(x / width + 0.5, y / (SIZE + 4) + 0.5), rose(x / 57 + 0.5, y / 57 + 0.5), clamp(Math.abs(y) / 14 - 0.8));
+    const color = vivid(mix(rose(x / width + 0.5, y / (SIZE + 4) + 0.5), rose(x / 57 + 0.5, y / 57 + 0.5), clamp(Math.abs(y) / 14 - 0.8)));
     img.data.set([...mix(INK, color, v), 255], o);
   }
   q.putImageData(img, 0, 0);
